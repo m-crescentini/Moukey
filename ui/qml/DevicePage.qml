@@ -2654,6 +2654,8 @@ Item {
                             Rectangle {
                                 width: parent.width
                                 height: 180
+                                // Gesture recordings only exist for the mouse.
+                                visible: deviceFilter !== "keyboard"
                                 radius: 10
                                 color: Qt.rgba(0, 0, 0, 0.18)
                                 border.width: 1

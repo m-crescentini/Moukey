@@ -242,7 +242,11 @@ class DevicePageDebugPanelSourceTests(unittest.TestCase):
         self.assertIn("backend.logLatencySummaryFor(deviceFilter)", self.PAGE)
 
     def test_gesture_only_controls_are_hidden_on_the_keyboard_page(self):
-        self.assertGreaterEqual(self.PAGE.count('visible: deviceFilter !== "keyboard"'), 3)
+        # Record switch, Clear rec, live gesture monitor and gesture records
+        self.assertGreaterEqual(self.PAGE.count('visible: deviceFilter !== "keyboard"'), 4)
+        records = self.PAGE.split("text: backend.gestureRecords.length", 1)[0]
+        records_box = records[records.rindex("Rectangle {"):]
+        self.assertIn('visible: deviceFilter !== "keyboard"', records_box)
 
     def test_keyboard_placeholder_explains_the_limit(self):
         self.assertIn('s["device.debug_placeholder_keyboard"]', self.PAGE)
