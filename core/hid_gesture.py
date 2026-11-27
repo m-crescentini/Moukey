@@ -905,6 +905,10 @@ FEAT_THUMB_WHEEL          = 0x2150  # Thumbwheel (horizontal thumbwheel divert)
 FEAT_UNIFIED_BATT   = 0x1004      # Unified Battery (preferred)
 FEAT_DEVICE_NAME    = 0x0005      # Device Name & Type
 FEAT_BATTERY_STATUS = 0x1000      # Battery Status (fallback)
+# Unified Battery level bands (getStatus params[1]) -> approximate percentage,
+# used when the device does not report the percentage itself (often while it
+# charges). Same values as Solaar uses.
+_UNIFIED_BATTERY_LEVEL_APPROX = {0x08: 90, 0x04: 50, 0x02: 20, 0x01: 5}
 FEAT_CROWN          = 0x4600      # Crown dial (Logitech Craft keyboard)
 FEAT_BACKLIGHT2     = 0x1982      # Keyboard backlight (Craft, MX Keys)
 # BACKLIGHT2 function indices (Solaar): getBacklightConfig=0, setBacklightConfig=1.
@@ -1222,6 +1226,7 @@ class HidGestureListener:
         self._battery_event = threading.Event()
         self._last_logged_battery = None
         self._last_battery_event = None
+        self._last_exact_battery = None
         self._connected_device_info = None
         self._last_controls = []   # REPROG_V4 controls from last connection
         self._consecutive_request_timeouts = 0
@@ -3456,7 +3461,7 @@ class HidGestureListener:
         return self._battery_result
 
     @staticmethod
-    def _parse_battery_params(params):
+    def _parse_battery_params(params, feature_id=None):
         """Extract ``(level, charging)`` from a 0x1004/0x1000 battery payload.
 
         Both features put the state-of-charge % in ``params[0]`` and the
@@ -3464,11 +3469,38 @@ class HidGestureListener:
         2=near-full, 3=full/complete, 4=slow-recharge). The same layout is
         used for both the polled getStatus response and the unsolicited
         status broadcast. Returns None if the level is missing/out of range.
+
+        A percentage of 0 means "not known" rather than an empty battery:
+        many devices (keyboards in particular) stop reporting the percentage
+        while they charge. The level is then returned as ``None``; see
+        ``_resolve_battery_level``.
         """
         level = params[0] if params else None
         if level is None or not (0 <= level <= 100):
             return None
         charging = len(params) > 2 and params[2] in (1, 2, 3, 4)
+        return (None if level == 0 else level, charging)
+
+    @staticmethod
+    def _approx_battery_level(params, feature_id=None):
+        """Unified Battery (0x1004) level band (params[1]) as a percentage,
+        or None. Battery Status (0x1000) has no such band."""
+        if feature_id == FEAT_BATTERY_STATUS or not params or len(params) < 2:
+            return None
+        return _UNIFIED_BATTERY_LEVEL_APPROX.get(params[1])
+
+    def _resolve_battery_level(self, result, params):
+        """Fill an unknown level: the last exact value read from this device
+        first (so charging keeps showing the real percentage), then the
+        Unified Battery level band. Returns ``(level, charging)`` or None
+        when nothing is known."""
+        level, charging = result
+        if level is None:
+            level = self._last_exact_battery
+        if level is None:
+            level = self._approx_battery_level(params, self._battery_feature_id)
+        if level is None:
+            return None
         return (level, charging)
 
     def read_all_batteries(self):
@@ -3493,7 +3525,12 @@ class HidGestureListener:
         if not resp:
             return None
         _, _, _, _, params = resp
-        result = self._parse_battery_params(params)
+        result = self._parse_battery_params(params, self._battery_feature_id)
+        if result is None:
+            return None
+        if result[0] is not None:
+            self._last_exact_battery = result[0]
+        result = self._resolve_battery_level(result, params)
         if result is None:
             return None
         level, charging = result
@@ -3542,7 +3579,12 @@ class HidGestureListener:
         # Devices broadcast battery status when they (re)link to a receiver,
         # which is also when they drop our temporary diverts.
         self._divert_check_due = True
-        result = self._parse_battery_params(params)
+        result = self._parse_battery_params(params, self._battery_feature_id)
+        if result is None:
+            return
+        if result[0] is not None:
+            self._last_exact_battery = result[0]
+        result = self._resolve_battery_level(result, params)
         if result is None:
             return
         level, charging = result
@@ -3625,7 +3667,8 @@ class HidGestureListener:
         "_crown_touch_pending", "_crown_touch_timer", "_extra_diverts",
         "_last_controls", "_connected_device_info", "_crown_smooth_pref",
         "_backlight_idx", "_backlight_pref",
-        "_last_logged_battery", "_last_battery_event", "_device_type",
+        "_last_logged_battery", "_last_battery_event", "_last_exact_battery",
+        "_device_type",
         "_haptic_idx", "_haptic_capabilities",
         "_force_sensing_idx", "_force_sensing_range",
         "_hires_wheel_idx", "_hires_wheel_multiplier",
@@ -3830,6 +3873,7 @@ class HidGestureListener:
         self._connected_device_info = None
         self._last_logged_battery = None
         self._last_battery_event = None
+        self._last_exact_battery = None
         self._device_type = getattr(device_spec, "device_type", "mouse") or "mouse"
         self._haptic_idx = None
         self._haptic_capabilities = None
@@ -4735,6 +4779,7 @@ class HidGestureListener:
             self._wheel_divert_state = False
             self._last_logged_battery = None
             self._last_battery_event = None
+            self._last_exact_battery = None
             self._consecutive_request_timeouts = 0
             self._last_report_at = 0.0
             self._pending_liveness_ping = False
